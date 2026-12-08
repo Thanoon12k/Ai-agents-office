@@ -40,7 +40,9 @@ jobs:
           flutter pub get
           flutter analyze
           flutter test
-          flutter build apk --release --split-per-abi --target-platform android-arm64
+          jq -e '.SUPABASE_URL | startswith("https://")' release/sync.public.json >/dev/null
+          jq -e '.SUPABASE_PUBLISHABLE_KEY | startswith("sb_publishable_")' release/sync.public.json >/dev/null
+          flutter build apk --release --split-per-abi --target-platform android-arm64 --dart-define-from-file=release/sync.public.json
           version="$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' pubspec.yaml)"
           test "$(jq -er '.version' release/my99apps.json)" = "$version"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -83,6 +85,6 @@ jobs:
           [[ "$signed" == https://axncazensmjdqpczvzwf.supabase.co/storage/v1/* ]]
           echo "::add-mask::$signed"
           curl --silent --show-error --fail --max-time 180 -X PUT "$signed" -H "content-type: application/vnd.android.package-archive" --data-binary @"${apks[0]}" >/dev/null
-          result="$(call "$(jq -nc --arg file "$file" --arg run "$GITHUB_RUN_ID" '{event:"gh_publish",file_name:$file,run_id:$run,name:"مقر الوكلاء",description:"مكتب افتراضي متحرك لتنظيم النصوص وتلخيصها وتحليلها محلياً. نسخة تجريبية.",update_title:"النسخة التجريبية الأولى"}')")"
+          result="$(call "$(jq -nc --arg file "$file" --arg run "$GITHUB_RUN_ID" '{event:"gh_publish",file_name:$file,run_id:$run,name:"مقر الوكلاء",description:"مكتب افتراضي لتنظيم النصوص ومزامنة المهام بحسابك. هذه نسخة مزامنة مستقلة عن النسخة المحلية.",update_title:"نسخة المزامنة 0.2.0، تثبّت بجانب النسخة القديمة"}')")"
           id="$(jq -er '.id | strings | select(length>0)' <<< "$result")"
           printf 'Published %s to My99Apps. App ID: %s\n' "$file" "$id"

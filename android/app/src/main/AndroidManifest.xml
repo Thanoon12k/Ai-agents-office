@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <application
-        android:label="مقر الوكلاء"
+        android:label="مقر الوكلاء مزامنة"
         android:allowBackup="false"
         android:supportsRtl="true"
         android:fullBackupContent="false"
