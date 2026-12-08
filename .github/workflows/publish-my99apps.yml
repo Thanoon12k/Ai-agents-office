@@ -1,0 +1,87 @@
+name: Publish Agent Office to My99Apps
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['release/my99apps.json']
+permissions: {}
+concurrency:
+  group: agent-office-my99apps
+  cancel-in-progress: false
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Prepare Android SDK
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdk" || sdk="$ANDROID_HOME/cmdline-tools/16.0/bin/sdkmanager"
+          yes | "$sdk" --licenses >/dev/null || true
+          "$sdk" "platforms;android-36" "build-tools;36.0.0"
+      - name: Test and build Android demo
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build apk --release --split-per-abi --target-platform android-arm64
+          version="$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' pubspec.yaml)"
+          test "$(jq -er '.version' release/my99apps.json)" = "$version"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          mkdir -p release-output
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "release-output/ai-agents-office-v$version-arm64.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ai-agents-office-android
+          path: release-output/*.apk
+          if-no-files-found: error
+          retention-days: 14
+  my99apps:
+    needs: [android]
+    if: github.repository == 'Thanoon12k/Ai-agents-office' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ai-agents-office-android
+          path: apk
+      - name: Upload and register on My99Apps
+        env:
+          HUB: https://axncazensmjdqpczvzwf.supabase.co/functions/v1/my-apps-bot
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(apk/*.apk)
+          (( ${#apks[@]} == 1 ))
+          file="$(basename "${apks[0]}")"
+          [[ "$file" =~ ^ai-agents-office-v[0-9]+\.[0-9]+\.[0-9]+-arm64\.apk$ ]]
+          token="$(curl --silent --show-error --fail --max-time 25 -H "authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=my-apps" | jq -er '.value')"
+          echo "::add-mask::$token"
+          call() {
+            curl --silent --show-error --fail --max-time 45 -X POST "$HUB" -H "authorization: Bearer $token" -H "content-type: application/json" -d "$1"
+          }
+          signed="$(call "$(jq -nc --arg file "$file" '{event:"gh_upload_url",file_name:$file}')" | jq -er '.url')"
+          [[ "$signed" == https://axncazensmjdqpczvzwf.supabase.co/storage/v1/* ]]
+          echo "::add-mask::$signed"
+          curl --silent --show-error --fail --max-time 180 -X PUT "$signed" -H "content-type: application/vnd.android.package-archive" --data-binary @"${apks[0]}" >/dev/null
+          result="$(call "$(jq -nc --arg file "$file" --arg run "$GITHUB_RUN_ID" '{event:"gh_publish",file_name:$file,run_id:$run,name:"مقر الوكلاء",description:"مكتب افتراضي متحرك لتنظيم النصوص وتلخيصها وتحليلها محلياً. نسخة تجريبية.",update_title:"النسخة التجريبية الأولى"}')")"
+          id="$(jq -er '.id | strings | select(length>0)' <<< "$result")"
+          printf 'Published %s to My99Apps. App ID: %s\n' "$file" "$id"
