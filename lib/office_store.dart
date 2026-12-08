@@ -17,6 +17,7 @@ class OfficeJob {
     required this.skill,
     required this.status,
     required this.created,
+    this.processorId,
     this.started,
     this.result,
   });
@@ -27,6 +28,7 @@ class OfficeJob {
   final Skill skill;
   final JobStatus status;
   final DateTime created;
+  final String? processorId;
   final DateTime? started;
   final String? result;
 
@@ -37,6 +39,7 @@ class OfficeJob {
     skill: skill,
     status: JobStatus.running,
     created: created,
+    processorId: processorId,
     started: now,
   );
 
@@ -47,6 +50,7 @@ class OfficeJob {
     skill: skill,
     status: JobStatus.done,
     created: created,
+    processorId: processorId,
     started: started,
     result: performTask(skill, input),
   );
@@ -66,8 +70,9 @@ class OfficeJob {
     'input': input,
     'skill': skill.name,
     'status': status.name,
-    'created': created.toIso8601String(),
-    'started': started?.toIso8601String(),
+    'created': created.toUtc().toIso8601String(),
+    'started': started?.toUtc().toIso8601String(),
+    if (processorId != null) '_processor_id': processorId,
     'result': result,
   };
 
@@ -78,12 +83,15 @@ class OfficeJob {
     skill: Skill.values.byName(map['skill']! as String),
     status: JobStatus.values.byName(map['status']! as String),
     created: DateTime.parse(map['created']! as String),
+    processorId: map['_processor_id'] as String?,
     started: map['started'] == null
         ? null
         : DateTime.parse(map['started']! as String),
     result: map['result'] as String?,
   );
 }
+
+typedef JobChange = void Function(String id, OfficeJob? job);
 
 typedef SaveJobs = Future<void> Function(String value);
 
@@ -92,6 +100,8 @@ class OfficeStore extends ChangeNotifier {
     List<OfficeJob> initial = const [],
     DateTime Function()? clock,
     this.save,
+    this.processorId,
+    this.onJobChanged,
     bool autoRun = true,
   }) : _jobs = [...initial],
        clock = clock ?? DateTime.now {
@@ -105,8 +115,10 @@ class OfficeStore extends ChangeNotifier {
   static const maxJobs = 60;
   final DateTime Function() clock;
   final SaveJobs? save;
+  final String? processorId;
+  final JobChange? onJobChanged;
   final List<OfficeJob> _jobs;
-  final math.Random _random = math.Random();
+  final math.Random _random = math.Random.secure();
   Future<void> _saveTail = Future.value();
   Timer? _timer;
   bool _disposed = false;
@@ -141,7 +153,11 @@ class OfficeStore extends ChangeNotifier {
       return null;
     }
     final now = clock();
-    final id = '${now.microsecondsSinceEpoch}-${_random.nextInt(1 << 20)}';
+    final entropy = List.generate(
+      8,
+      (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    final id = '${now.microsecondsSinceEpoch}-$entropy';
     final label = title.trim();
     _jobs.add(
       OfficeJob(
@@ -151,34 +167,68 @@ class OfficeStore extends ChangeNotifier {
         skill: skill,
         status: JobStatus.queued,
         created: now,
+        processorId: processorId,
       ),
     );
+    onJobChanged?.call(id, _jobs.last);
     tick(changed: true);
     return id;
   }
 
   void remove(String id) {
+    final length = _jobs.length;
     _jobs.removeWhere((job) => job.id == id);
+    if (length == _jobs.length) return;
+    onJobChanged?.call(id, null);
     tick(changed: true);
   }
+
+  /// A cloud snapshot is not a user edit and is never written back wholesale.
+  void replaceCloudJobs(Iterable<OfficeJob> jobs) {
+    if (processorId == null || _disposed) return;
+    _jobs
+      ..clear()
+      ..addAll(jobs);
+    _jobs.sort((a, b) {
+      final order = a.created.compareTo(b.created);
+      return order == 0 ? a.id.compareTo(b.id) : order;
+    });
+    tick(changed: true);
+  }
+
+  bool ownsProcessing(OfficeJob job) =>
+      processorId == null || job.processorId == processorId;
 
   void tick({bool changed = false}) {
     final now = clock();
     for (var index = 0; index < _jobs.length; index++) {
       final job = _jobs[index];
-      if (job.status == JobStatus.running &&
+      if (ownsProcessing(job) &&
+          job.status == JobStatus.running &&
           (job.started == null || job.progress(now) >= 1)) {
         _jobs[index] = job.finish();
+        onJobChanged?.call(job.id, _jobs[index]);
         changed = true;
       }
     }
     for (final skill in Skill.values) {
-      if (current(skill) != null) continue;
+      if (_jobs.any(
+        (job) =>
+            ownsProcessing(job) &&
+            job.skill == skill &&
+            job.status == JobStatus.running,
+      )) {
+        continue;
+      }
       final index = _jobs.indexWhere(
-        (job) => job.status == JobStatus.queued && job.skill == skill,
+        (job) =>
+            ownsProcessing(job) &&
+            job.status == JobStatus.queued &&
+            job.skill == skill,
       );
       if (index == -1) continue;
       _jobs[index] = _jobs[index].begin(now);
+      onJobChanged?.call(_jobs[index].id, _jobs[index]);
       changed = true;
     }
     if (changed) _persist();

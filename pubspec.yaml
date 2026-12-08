@@ -1,7 +1,7 @@
 name: ai_agent_office
 description: "An animated offline office for practical local text tasks."
 publish_to: none
-version: 0.1.0+1
+version: 0.2.0+2
 
 environment:
   sdk: '>=3.8.0 <4.0.0'
@@ -12,8 +12,10 @@ dependencies:
   flutter_localizations:
     sdk: flutter
   shared_preferences: ^2.5.3
+  supabase_flutter: 2.18.4
 
 dev_dependencies:
+  http: 1.6.0
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0

@@ -1,15 +1,23 @@
+// Cloud account wrappers use startup and auth subscriptions.
+import 'dart:async';
+
 // Keep Flutter SDK Material while it supports the target toolchain.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'cloud_sync.dart';
 import 'office_scene.dart';
 import 'office_store.dart';
+import 'supabase_tasks.dart';
 import 'task_engine.dart';
 
 const _storageKey = 'office.jobs.v1';
+const _supabaseUrl = String.fromEnvironment('SUPABASE_URL');
+const _supabaseKey = String.fromEnvironment('SUPABASE_PUBLISHABLE_KEY');
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -25,12 +33,44 @@ Future<void> main() async {
     initial: OfficeStore.decode(raw),
     save: (value) => preferences.setString(_storageKey, value),
   )..saveFailed = loadFailed;
-  runApp(OfficeApp(store: store));
+  SupabaseClient? client;
+  final address = Uri.tryParse(_supabaseUrl);
+  final configured = _supabaseUrl.isNotEmpty || _supabaseKey.isNotEmpty;
+  if (address?.scheme == 'https' &&
+      address!.host.isNotEmpty &&
+      address.userInfo.isEmpty &&
+      !address.hasQuery &&
+      !address.hasFragment &&
+      _supabaseKey.startsWith('sb_publishable_')) {
+    try {
+      final supabase = await Supabase.initialize(
+        url: _supabaseUrl,
+        publishableKey: _supabaseKey,
+      );
+      client = supabase.client;
+    } on Object {
+      // Invalid/unavailable cloud configuration must not break the local demo.
+    }
+  }
+  runApp(
+    OfficeApp(
+      store: store,
+      client: client,
+      invalidCloudSetup: configured && client == null,
+    ),
+  );
 }
 
 class OfficeApp extends StatelessWidget {
-  const OfficeApp({super.key, required this.store});
+  const OfficeApp({
+    super.key,
+    required this.store,
+    this.client,
+    this.invalidCloudSetup = false,
+  });
   final OfficeStore store;
+  final SupabaseClient? client;
+  final bool invalidCloudSetup;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -75,13 +115,23 @@ class OfficeApp extends StatelessWidget {
         ),
       ),
     ),
-    home: _Home(store: store),
+    home: client == null
+        ? _Home(store: store, invalidCloudSetup: invalidCloudSetup)
+        : _AccountHome(local: store, client: client!),
   );
 }
 
 class _Home extends StatefulWidget {
-  const _Home({required this.store});
+  const _Home({
+    required this.store,
+    this.sync,
+    this.account,
+    this.invalidCloudSetup = false,
+  });
   final OfficeStore store;
+  final CloudSync? sync;
+  final Widget? account;
+  final bool invalidCloudSetup;
 
   @override
   State<_Home> createState() => _HomeState();
@@ -91,6 +141,7 @@ class _HomeState extends State<_Home> {
   int tab = 0;
 
   OfficeStore get store => widget.store;
+  CloudSync? get sync => widget.sync;
 
   void _notice(String message) {
     if (!mounted) return;
@@ -100,6 +151,10 @@ class _HomeState extends State<_Home> {
   }
 
   Future<void> _assign([Skill? skill]) async {
+    if (sync != null && !sync!.ready) {
+      _notice('انتظر جلب مهام الحساب أو اضغط «حدّث الآن».');
+      return;
+    }
     if (store.jobs.length >= OfficeStore.maxJobs) {
       _notice('وصلت حد المهام. احذف مهمة قديمة قبل الإضافة.');
       return;
@@ -167,8 +222,12 @@ class _HomeState extends State<_Home> {
                   if (result == null) ...[
                     Text(
                       job.status == JobStatus.queued
-                          ? 'المهمة بالدور. تبدأ بعد ما يخلص الوكيل المهمة الحالية.'
-                          : 'المهمة قيد التنفيذ محلياً.',
+                          ? store.ownsProcessing(job)
+                                ? 'المهمة بالدور عند الوكيل.'
+                                : 'المهمة بالدور بالجهاز اللي أنشأها.'
+                          : store.ownsProcessing(job)
+                          ? 'المهمة قيد التنفيذ على هذا الجهاز.'
+                          : 'المهمة قيد التنفيذ بالجهاز اللي أنشأها.',
                       style: const TextStyle(color: muted),
                     ),
                     if (job.status == JobStatus.running) ...[
@@ -199,6 +258,21 @@ class _HomeState extends State<_Home> {
                       label: const Text('نسخ النتيجة'),
                     ),
                   ],
+                  if (sync != null &&
+                      result == null &&
+                      !store.ownsProcessing(job))
+                    TextButton.icon(
+                      onPressed: () async {
+                        final resumed = await sync!.resume(id);
+                        _notice(
+                          resumed
+                              ? 'استلم هذا الجهاز تنفيذ المهمة.'
+                              : 'التنفيذ لسه نشط، أو الاتصال غير متاح. جرّب بعد دقيقة.',
+                        );
+                      },
+                      icon: const Icon(Icons.play_arrow_rounded),
+                      label: const Text('استلم مهمة متوقفة'),
+                    ),
                   const SizedBox(height: 18),
                   ExpansionTile(
                     tilePadding: EdgeInsets.zero,
@@ -222,11 +296,15 @@ class _HomeState extends State<_Home> {
                     onPressed: () async {
                       final delete = await showDialog<bool>(
                         context: sheetContext,
+                        useRootNavigator: false,
                         builder: (context) => AlertDialog(
                           title: const Text('نحذف المهمة؟'),
-                          content: const Text(
-                            'راح تنحذف المهمة ونصّها ونتيجتها من هذا الجهاز.',
+                          content: Text(
+                            sync == null
+                                ? 'راح تنحذف المهمة ونصّها ونتيجتها من هذا الجهاز.'
+                                : 'راح تنحذف المهمة ونصّها ونتيجتها من الحساب على أجهزتك بعد المزامنة.',
                           ),
+
                           actions: [
                             TextButton(
                               onPressed: () => Navigator.pop(context, false),
@@ -242,7 +320,11 @@ class _HomeState extends State<_Home> {
                       if (delete == true && sheetContext.mounted) {
                         Navigator.pop(sheetContext);
                         store.remove(id);
-                        _notice('انحذفت المهمة.');
+                        _notice(
+                          sync == null
+                              ? 'انحذفت المهمة.'
+                              : 'إرسال طلب الحذف للحساب.',
+                        );
                       }
                     },
                     icon: const Icon(Icons.delete_outline_rounded),
@@ -296,6 +378,13 @@ class _HomeState extends State<_Home> {
                   padding: const EdgeInsets.fromLTRB(17, 11, 17, 22),
                   children: [
                     _header(),
+                    if (widget.account != null) widget.account!,
+                    if (widget.account == null)
+                      _ModeHint(
+                        widget.invalidCloudSetup
+                            ? 'إعداد المزامنة غير مكتمل. المعاينة تشتغل محلياً.'
+                            : 'المزامنة غير مفعّلة بهاي النسخة. المهام تبقى على هذا الجهاز.',
+                      ),
                     if (store.saveFailed)
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 9),
@@ -348,10 +437,12 @@ class _HomeState extends State<_Home> {
             ],
           ),
         ),
-        const _Pill(
-          label: 'محلي',
+        _Pill(
+          label: sync == null ? 'محلي' : 'حساب',
           color: aqua,
-          icon: Icons.offline_bolt_outlined,
+          icon: sync == null
+              ? Icons.offline_bolt_outlined
+              : Icons.cloud_outlined,
         ),
       ],
     ),
@@ -463,7 +554,12 @@ class _HomeState extends State<_Home> {
     children: [
       _assignButton(),
       const SizedBox(height: 15),
-      _section('سجل المهام', 'النص والنتيجة يبقون على هذا الجهاز.'),
+      _section(
+        'سجل المهام',
+        sync == null
+            ? 'النص والنتيجة يبقون على هذا الجهاز.'
+            : 'المهام الجديدة ونصوصها ونتائجها تتزامن على نفس الحساب.',
+      ),
       const SizedBox(height: 8),
       if (jobs.isEmpty)
         const _Surface(
@@ -510,7 +606,7 @@ class _HomeState extends State<_Home> {
             SizedBox(width: 10),
             Expanded(
               child: Text(
-                'هاي النسخة تشتغل بدون إنترنت. ما بيها نموذج ذكاء خارجي ولا وصول للواتساب أو الإيميل.',
+                'المهام تنعالج بقواعد محلية. ماكو إرسال لنموذج ذكاء خارجي ولا وصول للواتساب أو الإيميل.',
                 style: TextStyle(color: muted, height: 1.6),
               ),
             ),
@@ -933,6 +1029,363 @@ class _Metric extends StatelessWidget {
           textAlign: TextAlign.center,
         ),
       ],
+    ),
+  );
+}
+
+// The Navigator is account-scoped. A sign-out/account switch disposes all
+// sheets and dialogs displaying the old account, not just its home screen.
+class _AccountHome extends StatefulWidget {
+  const _AccountHome({required this.local, required this.client});
+  final OfficeStore local;
+  final SupabaseClient client;
+
+  @override
+  State<_AccountHome> createState() => _AccountHomeState();
+}
+
+class _AccountHomeState extends State<_AccountHome>
+    with WidgetsBindingObserver {
+  late final StreamSubscription<AuthState> _auth;
+  CloudSync? _sync;
+  User? _user;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _switchUser(widget.client.auth.currentUser, redraw: false);
+    _auth = widget.client.auth.onAuthStateChange.listen(
+      (_) => _switchUser(widget.client.auth.currentUser),
+      onError: (Object _) {
+        if (mounted) _switchUser(widget.client.auth.currentUser);
+      },
+    );
+  }
+
+  void _switchUser(User? user, {bool redraw = true}) {
+    if (!mounted || _user?.id == user?.id) return;
+    final oldSync = _sync;
+    _user = user;
+    _sync = user == null
+        ? null
+        : CloudSync(transport: SupabaseTasks(widget.client, user.id));
+    if (redraw) {
+      setState(() {});
+      // Dispose after the widgets from the previous Navigator are removed.
+      WidgetsBinding.instance.addPostFrameCallback((_) => oldSync?.dispose());
+    } else {
+      oldSync?.dispose();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_sync?.refresh());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(_auth.cancel());
+    _sync?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final user = _user;
+    final sync = _sync;
+    return Navigator(
+      key: ValueKey(user?.id ?? 'local-demo'),
+      onGenerateRoute: (_) => MaterialPageRoute<void>(
+        builder: (routeContext) => _Home(
+          store: sync?.store ?? widget.local,
+          sync: sync,
+          account: sync == null
+              ? _Surface(
+                  padding: const EdgeInsets.all(13),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'المعاينة محلية. سجّل الدخول حتى تزامن المهام الجديدة بين الموقع والتطبيق.',
+                      ),
+                      TextButton.icon(
+                        icon: const Icon(Icons.login_rounded),
+                        label: const Text('دخول أو إنشاء حساب'),
+                        onPressed: () => showModalBottomSheet<void>(
+                          context: routeContext,
+                          isScrollControlled: true,
+                          useSafeArea: true,
+                          showDragHandle: true,
+                          builder: (_) => _SignIn(client: widget.client),
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              : _SyncPanel(
+                  sync: sync,
+                  email: user?.email ?? 'حسابك',
+                  signOut: () =>
+                      widget.client.auth.signOut(scope: SignOutScope.local),
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ModeHint extends StatelessWidget {
+  const _ModeHint(this.message);
+  final String message;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 9),
+    child: Text(message, style: const TextStyle(color: muted, height: 1.5)),
+  );
+}
+
+class _SyncPanel extends StatefulWidget {
+  const _SyncPanel({
+    required this.sync,
+    required this.email,
+    required this.signOut,
+  });
+  final CloudSync sync;
+  final String email;
+  final Future<void> Function() signOut;
+
+  @override
+  State<_SyncPanel> createState() => _SyncPanelState();
+}
+
+class _SyncPanelState extends State<_SyncPanel> {
+  bool signingOut = false;
+  bool logoutFailed = false;
+
+  Future<void> _logout() async {
+    if (signingOut) return;
+    if (widget.sync.hasPending || widget.sync.busy) {
+      final allowed = await showDialog<bool>(
+        context: context,
+        useRootNavigator: false,
+        builder: (context) => AlertDialog(
+          title: const Text('تسجيل الخروج؟'),
+          content: const Text(
+            'إذا أكو تغييرات ما وصلت للسحابة، ممكن تنفقد. انتظر اكتمال المزامنة أو سجّل الخروج.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('انتظر'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('خروج'),
+            ),
+          ],
+        ),
+      );
+      if (allowed != true || !mounted) return;
+    }
+    setState(() {
+      signingOut = true;
+      logoutFailed = false;
+    });
+    try {
+      await widget.signOut();
+    } on Object {
+      if (mounted) setState(() => logoutFailed = true);
+    } finally {
+      if (mounted) setState(() => signingOut = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: widget.sync,
+    builder: (context, _) {
+      final sync = widget.sync;
+      final message = logoutFailed
+          ? 'ما صار تسجيل الخروج. جرّب مرة ثانية.'
+          : sync.failed
+          ? (sync.hasPending
+                ? 'المزامنة تعذّرت. عندك تغييرات ما وصلت؛ لا تغلق التطبيق قبل إعادة المحاولة.'
+                : 'ما قدرنا نجلب بيانات الحساب. تأكد من الإنترنت أو إعداد السيرفر.')
+          : !sync.ready
+          ? 'جاري جلب مهام حسابك…'
+          : sync.hasPending
+          ? 'جاري رفع التغييرات…'
+          : 'متزامن مع الحساب. المهام القديمة المحلية ما تنرفع.';
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 11),
+        child: _Surface(
+          padding: const EdgeInsets.all(13),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                widget.email,
+                textDirection: TextDirection.ltr,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 5),
+              Text(
+                message,
+                style: TextStyle(
+                  color: sync.failed || logoutFailed
+                      ? const Color(0xFFFFC27C)
+                      : muted,
+                  height: 1.4,
+                ),
+              ),
+              Wrap(
+                spacing: 4,
+                children: [
+                  TextButton.icon(
+                    onPressed: sync.busy || signingOut ? null : sync.refresh,
+                    icon: const Icon(Icons.sync_rounded),
+                    label: const Text('حدّث الآن'),
+                  ),
+                  TextButton.icon(
+                    onPressed: signingOut ? null : _logout,
+                    icon: const Icon(Icons.logout_rounded),
+                    label: const Text('تسجيل خروج'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+class _SignIn extends StatefulWidget {
+  const _SignIn({required this.client});
+  final SupabaseClient client;
+
+  @override
+  State<_SignIn> createState() => _SignInState();
+}
+
+class _SignInState extends State<_SignIn> {
+  final email = TextEditingController();
+  final password = TextEditingController();
+  bool busy = false;
+  String? notice;
+
+  @override
+  void dispose() {
+    password.clear();
+    password.dispose();
+    email.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit({required bool create}) async {
+    final address = email.text.trim();
+    final pass = password.text;
+    if (!address.contains('@') || pass.isEmpty || (create && pass.length < 8)) {
+      setState(
+        () => notice =
+            'اكتب بريد وكلمة مرور صحيحة. للحساب الجديد اختر ٨ أحرف على الأقل.',
+      );
+      return;
+    }
+    setState(() {
+      busy = true;
+      notice = null;
+    });
+    try {
+      final result = create
+          ? await widget.client.auth.signUp(email: address, password: pass)
+          : await widget.client.auth.signInWithPassword(
+              email: address,
+              password: pass,
+            );
+      if (!mounted) return;
+      if (result.session != null) {
+        Navigator.of(context).pop();
+      } else {
+        password.clear();
+        setState(
+          () => notice =
+              'افتح رسالة تأكيد البريد، وبعدها سجّل الدخول بنفس الحساب بالموقع والتطبيق.',
+        );
+      }
+    } on Object {
+      if (mounted) {
+        setState(
+          () => notice = create
+              ? 'تعذّر إنشاء الحساب. تحقق من الاتصال، أو سجّل الدخول إذا مسجل من قبل.'
+              : 'تعذّر الدخول. تحقق من البريد وكلمة المرور وتأكيد الحساب أو الاتصال.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    padding: EdgeInsets.fromLTRB(
+      20,
+      0,
+      20,
+      MediaQuery.viewInsetsOf(context).bottom + 20,
+    ),
+    child: AutofillGroup(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'حساب مقر الوكلاء',
+            style: TextStyle(fontSize: 23, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 8),
+          const _ModeHint(
+            'المهام الجديدة ونصوصها ونتائجها تنحفظ بسحابة الحساب. المهام المحلية القديمة تظل على هذا الجهاز. لا تدخل كلمات سر أو بيانات حساسة بمهامك.',
+          ),
+          TextField(
+            controller: email,
+            enabled: !busy,
+            keyboardType: TextInputType.emailAddress,
+            autofillHints: const [AutofillHints.email],
+            textDirection: TextDirection.ltr,
+            decoration: const InputDecoration(labelText: 'البريد الإلكتروني'),
+          ),
+          const SizedBox(height: 9),
+          TextField(
+            controller: password,
+            enabled: !busy,
+            obscureText: true,
+            autofillHints: const [AutofillHints.password],
+            textDirection: TextDirection.ltr,
+            decoration: const InputDecoration(labelText: 'كلمة المرور'),
+          ),
+          if (notice != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                notice!,
+                style: const TextStyle(color: Color(0xFFFFC27C)),
+              ),
+            ),
+          const SizedBox(height: 10),
+          FilledButton(
+            onPressed: busy ? null : () => _submit(create: false),
+            child: const Text('دخول'),
+          ),
+          OutlinedButton(
+            onPressed: busy ? null : () => _submit(create: true),
+            child: const Text('إنشاء حساب'),
+          ),
+        ],
+      ),
     ),
   );
 }
