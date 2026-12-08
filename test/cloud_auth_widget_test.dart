@@ -32,49 +32,56 @@ void main() {
         'fixture';
     final traffic = <String>[];
     final traces = <String>[];
-    final client = SupabaseClient(
-      'https://test.example',
-      authKey,
-      httpClient: MockClient((request) async {
-        traffic.add('${request.method} ${request.url.path}');
-        if (request.url.path == '/auth/v1/token') {
-          expect(request.url.queryParameters['grant_type'], 'password');
-          expect((jsonDecode(request.body) as Map)['email'], email);
-          return http.Response(
-            jsonEncode({
-              'access_token': jwt,
-              'token_type': 'bearer',
-              'expires_in': 3600,
-              'refresh_token': 'mock-refresh',
-              'user': {
-                'id': userId,
-                'aud': 'authenticated',
-                'role': 'authenticated',
-                'email': email,
-                'created_at': '2026-12-08T00:00:00Z',
-                'app_metadata': <String, dynamic>{},
-                'user_metadata': <String, dynamic>{},
-              },
-            }),
-            200,
-            headers: {'content-type': 'application/json'},
-          );
-        }
-        if (request.url.path == '/rest/v1/agent_office_tasks') {
-          traces.add('auth=${request.headers['authorization'] == 'Bearer $jwt'}, api=${request.headers['apikey'] == authKey}, query=${request.url.queryParameters}');
-          return http.Response(
-            '[]',
-            200,
-            headers: {'content-type': 'application/json'},
-          );
-        }
-        if (request.url.path == '/auth/v1/logout') {
-          return http.Response('', 204);
-        }
-        throw StateError('Unexpected mocked route: ${request.url.path}');
-      }),
-    );
-    addTearDown(client.dispose);
+    final client = (await tester.runAsync(
+      () async => SupabaseClient(
+        'https://test.example',
+        authKey,
+        authOptions: const AuthClientOptions(autoRefreshToken: false),
+        httpClient: MockClient((request) async {
+          traffic.add('${request.method} ${request.url.path}');
+          if (request.url.path == '/auth/v1/token') {
+            expect(request.url.queryParameters['grant_type'], 'password');
+            expect((jsonDecode(request.body) as Map)['email'], email);
+            return http.Response(
+              jsonEncode({
+                'access_token': jwt,
+                'token_type': 'bearer',
+                'expires_in': 3600,
+                'refresh_token': 'mock-refresh',
+                'user': {
+                  'id': userId,
+                  'aud': 'authenticated',
+                  'role': 'authenticated',
+                  'email': email,
+                  'created_at': '2026-12-08T00:00:00Z',
+                  'app_metadata': <String, dynamic>{},
+                  'user_metadata': <String, dynamic>{},
+                },
+              }),
+              200,
+              request: request,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          if (request.url.path == '/rest/v1/agent_office_tasks') {
+            traces.add(
+              'auth=${request.headers['authorization'] == 'Bearer $jwt'}, api=${request.headers['apikey'] == authKey}, query=${request.url.queryParameters}',
+            );
+            return http.Response(
+              '[]',
+              200,
+              request: request,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          if (request.url.path == '/auth/v1/logout') {
+            return http.Response('', 204, request: request);
+          }
+          throw StateError('Unexpected mocked route: ${request.url.path}');
+        }),
+      ),
+    ))!;
+    addTearDown(() => tester.runAsync(client.dispose));
     final demo = OfficeStore(autoRun: false);
     addTearDown(demo.dispose);
     demo.add('Local account-free example', 'sample text', Skill.checklist);
@@ -100,6 +107,9 @@ void main() {
       reason: '$traffic $traces',
     );
     expect(traffic, contains('GET /rest/v1/agent_office_tasks'));
+    expect(traces.single, contains('auth=true, api=true'));
+    expect(traces.single, contains('user_id: eq.$userId'));
+    expect(traces.single, contains('deleted_at: is.null'));
     expect(traffic, isNot(contains('POST /rest/v1/agent_office_tasks')));
 
     await tester.tap(find.text('تسجيل خروج'));
