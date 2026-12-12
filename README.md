@@ -1,5 +1,7 @@
 # مقر الوكلاء | Agent Office
 
+> 🌐 **Portfolio:** [see this project in my 3D portfolio](https://thanoon-pro.netlify.app/app/agents) · [all my work](https://thanoon-pro.netlify.app/)
+
 تطبيق عربي لأندرويد والويب من مقر افتراضي بفريق عمل متحرك. تسند نص إلى وكيل، تشوف الشغل، وتفتح النتيجة وتنسخها من شاشة المهام.
 
 | الوكيل | العمل الفعلي داخل التطبيق |
