@@ -124,7 +124,12 @@ void main() {
       await tester.tap(find.text('حذف الحساب والبيانات'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds:450));
-      await tester.tap(find.text('حذف الحساب'));
+      // FunctionsClient serializes request/response in a real isolate; allow
+      // those synthetic transport callbacks to execute outside fake time.
+      await tester.runAsync(() async {
+        await tester.tap(find.text('حذف الحساب'));
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      });
     }else{
       await tester.tap(find.text('تسجيل خروج'));
     }
