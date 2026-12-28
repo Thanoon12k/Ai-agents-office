@@ -1,6 +1,8 @@
 import 'package:ai_agent_office/main.dart';
 import 'package:ai_agent_office/office_store.dart';
 import 'package:ai_agent_office/task_engine.dart';
+// Existing Flutter SDK Material API, as used by this app.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
