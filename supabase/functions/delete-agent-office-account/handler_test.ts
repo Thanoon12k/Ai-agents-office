@@ -18,9 +18,9 @@ Deno.test('only verified caller can be deleted; no arbitrary IDs', async () => {
   const call = (body: object, token = 'valid') => deleteAccount(new Request('https://function.invalid/', {
     method:'POST', headers:{authorization:'Bearer ' + token}, body:JSON.stringify(body),
   }), cfg, transport);
-  if ((await call({confirm: true, id:'victim'})).status !== 400 || calls.length !== 0)
+  if ((await call({confirm: true, id:'victim'})).status !== 400 || Number(calls.length) !== 0)
     throw Error('accepted arbitrary account ID');
-  if ((await call({confirm: true}, 'invalid')).status !== 401 || calls.length !== 1)
+  if ((await call({confirm: true}, 'invalid')).status !== 401 || Number(calls.length) !== 1)
     throw Error('invalid token caused delete');
   if ((await call({confirm:true})).status !== 200 ||
       calls[calls.length - 1] !== cfg.url + '/auth/v1/admin/users/' + userId)
