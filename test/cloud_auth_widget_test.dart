@@ -10,6 +10,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:yet_another_json_isolate/yet_another_json_isolate.dart';
+
+// Keep deterministic widget fake time; the production SDK still uses its
+// standard background JSON isolate and HTTP client.
+class _TestJsonCodec implements YAJsonIsolate {
+  @override String? get debugName => 'test';
+  @override Future<void> initialize() async {}
+  @override Future<void> dispose() async {}
+  @override Future<dynamic> decode(String json) async => jsonDecode(json);
+  @override Future<String> encode(Object? json) async => jsonEncode(json);
+}
 
 String _segment(Map<String, Object?> value) =>
     base64UrlEncode(utf8.encode(jsonEncode(value))).replaceAll('=', '');
@@ -38,6 +49,7 @@ void main() {
         'https://test.example',
         authKey,
         authOptions: const AuthClientOptions(autoRefreshToken: false),
+        isolate: _TestJsonCodec(),
         httpClient: MockClient((request) async {
           traffic.add('${request.method} ${request.url.path}');
           if (request.url.path == '/auth/v1/token') {
@@ -124,12 +136,7 @@ void main() {
       await tester.tap(find.text('حذف الحساب والبيانات'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds:450));
-      // FunctionsClient serializes request/response in a real isolate; allow
-      // those synthetic transport callbacks to execute outside fake time.
-      await tester.runAsync(() async {
-        await tester.tap(find.text('حذف الحساب'));
-        await Future<void>.delayed(const Duration(milliseconds: 500));
-      });
+      await tester.tap(find.text('حذف الحساب'));
     }else{
       await tester.tap(find.text('تسجيل خروج'));
     }
