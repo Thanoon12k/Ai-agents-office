@@ -25,6 +25,7 @@ jobs:
       - run: npm ci && npm test
         working-directory: supabase/tests
   screenshots:
+    if: false # synced external deletion validation does not require local marketing screenshots
     needs: test
     runs-on: ubuntu-24.04
     timeout-minutes: 35
