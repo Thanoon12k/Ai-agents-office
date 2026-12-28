@@ -1,0 +1,4 @@
+# Staged web account deletion
+The page uses the dedicated Agent Office Supabase Auth account only. Email/password go directly to Auth over HTTPS and the returned session JWT is only held transiently in memory for immediate deletion. No analytics, external scripts or persistence. No live deployment or data accessed.
+
+Publish the page only after explicit owner approval, configure the exact serving origin in AGENT_OFFICE_DELETION_WEB_ORIGIN and verify JWT handling/CORS from that location with synthetic accounts on staging. Add the verified public deletion link to the Play policy and declare actual collection (email, user text/title/results and app task metadata) on synced builds. The owner should provide a verified contact and explain backup retention before publishing the synced policy. Do not claim deletion before live endpoint works. The standalone local candidate remains unaffected.
