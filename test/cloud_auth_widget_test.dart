@@ -10,12 +10,24 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:yet_another_json_isolate/yet_another_json_isolate.dart';
+
+// Keep deterministic widget fake time; the production SDK still uses its
+// standard background JSON isolate and HTTP client.
+class _TestJsonCodec implements YAJsonIsolate {
+  @override String? get debugName => 'test';
+  @override Future<void> initialize() async {}
+  @override Future<void> dispose() async {}
+  @override Future<dynamic> decode(String json) async => jsonDecode(json);
+  @override Future<String> encode(Object? json) async => jsonEncode(json);
+}
 
 String _segment(Map<String, Object?> value) =>
     base64UrlEncode(utf8.encode(jsonEncode(value))).replaceAll('=', '');
 
 void main() {
-  testWidgets('configured screen signs in, reads real adapter and signs out', (
+  for(final deleting in [false,true]) {
+  testWidgets('configured screen signs in, reads real adapter and ${deleting ? "deletes account" : "signs out"}', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -37,6 +49,7 @@ void main() {
         'https://test.example',
         authKey,
         authOptions: const AuthClientOptions(autoRefreshToken: false),
+        isolate: _TestJsonCodec(),
         httpClient: MockClient((request) async {
           traffic.add('${request.method} ${request.url.path}');
           if (request.url.path == '/auth/v1/token') {
@@ -73,6 +86,12 @@ void main() {
               request: request,
               headers: {'content-type': 'application/json'},
             );
+          }
+          if (request.url.path == '/functions/v1/delete-agent-office-account') {
+            expect(request.headers['authorization'], 'Bearer $jwt');
+            expect(jsonDecode(request.body), {'confirm':true});
+            return http.Response('{"deleted":true}',200,request:request,
+              headers:{'content-type':'application/json'});
           }
           if (request.url.path == '/auth/v1/logout') {
             return http.Response('', 204, request: request);
@@ -112,14 +131,24 @@ void main() {
     expect(traces.single, contains('deleted_at: is.null'));
     expect(traffic, isNot(contains('POST /rest/v1/agent_office_tasks')));
 
-    await tester.tap(find.text('تسجيل خروج'));
+    if(deleting){
+      await tester.ensureVisible(find.text('حذف الحساب والبيانات'));
+      await tester.tap(find.text('حذف الحساب والبيانات'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds:450));
+      await tester.tap(find.text('حذف الحساب'));
+    }else{
+      await tester.tap(find.text('تسجيل خروج'));
+    }
     for (var i = 0; i < 8; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
+    if(deleting) expect(traffic,contains('POST /functions/v1/delete-agent-office-account'));
     expect(find.text(email), findsNothing);
     expect(find.text('دخول أو إنشاء حساب'), findsOneWidget);
     expect(demo.jobs.single.title, 'Local account-free example');
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  }
 }

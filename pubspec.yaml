@@ -17,6 +17,7 @@ dependencies:
 
 dev_dependencies:
   http: 1.6.0
+  yet_another_json_isolate: 2.1.2
   flutter_test:
     sdk: flutter
   integration_test:

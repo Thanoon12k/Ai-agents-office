@@ -26,3 +26,11 @@ Deno.test('only verified caller can be deleted; no arbitrary IDs', async () => {
       calls[calls.length - 1] !== cfg.url + '/auth/v1/admin/users/' + userId)
     throw Error('verified caller not deleted');
 });
+
+Deno.test('external deletion preflight permits only configured publisher origin', async () => {
+ const cfg = {url:'https://test.invalid',anon:'anon-fixture',admin:'admin-fixture',webOrigin:'https://app.example'};
+ const request=(origin:string)=>deleteAccount(new Request('https://function.invalid',{method:'OPTIONS',headers:{origin}}),cfg);
+ const allowed=await request('https://app.example');
+ if(allowed.status!==204||allowed.headers.get('access-control-allow-origin')!=='https://app.example')throw Error('configured publisher CORS not supported');
+ if((await request('https://other.example')).status!==403)throw Error('unapproved publisher accepted');
+});

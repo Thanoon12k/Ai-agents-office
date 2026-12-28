@@ -699,7 +699,7 @@ packages:
     source: hosted
     version: "3.1.4"
   yet_another_json_isolate:
-    dependency: transitive
+    dependency: "direct dev"
     description:
       name: yet_another_json_isolate
       sha256: f0d2984665cebe98832b0a1de9ad54835f1eff12907981e944a85bde18a94d6c
