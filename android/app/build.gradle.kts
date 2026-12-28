@@ -1,10 +1,20 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val playLocalOnly = (project.findProperty("dart-defines") as? String)
+    ?.split(",")?.any { encoded ->
+        runCatching { String(Base64.getDecoder().decode(encoded)) }.getOrNull() == "PLAY_LOCAL_ONLY=true"
+    } ?: false
+
 android {
+    if (playLocalOnly) {
+        sourceSets.getByName("main").manifest.srcFile("src/localPlay/AndroidManifest.xml")
+    }
     namespace = "com.my99apps.ai_agent_office"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion

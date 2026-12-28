@@ -45,4 +45,8 @@ assert.deepEqual(dead.payload,{}); assert.equal(dead.deleted,dead.rev);
 assert.equal((await db.query("update "+tbl+" set payload=$1,deleted_at=null where id='task-a' returning id",[payload('task-a')])).rows.length,0);
 await assert.rejects(db.query("delete from "+tbl+" where id='task-a'"),{code:'42501'});
 console.log('PASS: anonymous denial, cross-account isolation, ownership immutability, stale-write handling, scrubbed non-resurrectable tombstones.');
+await db.exec('RESET ROLE'); await db.query('delete from auth.users where id=$1',[a]);
+assert.deepEqual((await db.query('select id from '+tbl)).rows,[{id:'task-b'}]);
+await session('authenticated',a); assert.equal((await db.query('select * from '+tbl)).rows.length,0); await assert.rejects(insert(a,'stale-token-row'),{code:'23503'});
+console.log('PASS: deleted account cascades all own data, preserves other user, stale JWT cannot recreate rows');
 await db.close();

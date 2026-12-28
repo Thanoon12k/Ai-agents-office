@@ -183,6 +183,16 @@ class OfficeStore extends ChangeNotifier {
     tick(changed: true);
   }
 
+  /// Clear the independent on-device store, including a retry of a failed
+  /// persistence attempt. Do not use this to clear account-scoped cloud rows.
+  Future<void> clearLocal() async {
+    if (_disposed || processorId != null) throw StateError('Not a local store');
+    _jobs.clear();
+    _persist();
+    notifyListeners();
+    await _saveTail;
+  }
+
   /// A cloud snapshot is not a user edit and is never written back wholesale.
   void replaceCloudJobs(Iterable<OfficeJob> jobs) {
     if (processorId == null || _disposed) return;
