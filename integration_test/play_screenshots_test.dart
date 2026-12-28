@@ -11,11 +11,11 @@ void main() {
       await tester.pump();
       await tester.pump(Duration(milliseconds:ms));
     }
+    var converted=false;
     Future<void> capture(String name) async {
-      await binding.convertFlutterSurfaceToImage();
+      if(!converted){await binding.convertFlutterSurfaceToImage();converted=true;}
       await waitFrame();
       await binding.takeScreenshot(name);
-      await binding.revertFlutterImage();
       await waitFrame();
     }
     await app.main();
