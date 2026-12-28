@@ -21,9 +21,11 @@ void main() {
       await tester.pump();
       expect(find.text('دخول أو إنشاء حساب'), findsNothing);
       await tester.tap(find.text('حذف المهام المحلية'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
       await tester.tap(find.text('حذف'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
       expect(store.jobs, isEmpty);
       expect(persisted, '[]');
       await tester.pumpWidget(const SizedBox.shrink());
