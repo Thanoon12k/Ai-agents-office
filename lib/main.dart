@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'cloud_sync.dart';
 import 'office_scene.dart';
@@ -18,6 +19,9 @@ import 'task_engine.dart';
 const _storageKey = 'office.jobs.v1';
 const _supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const _supabaseKey = String.fromEnvironment('SUPABASE_PUBLISHABLE_KEY');
+const _playLocalOnly = bool.fromEnvironment('PLAY_LOCAL_ONLY');
+const _localPolicy = 'https://thanoon12k.github.io/app-privacy-policies/agents-local/';
+const _syncPolicy = 'https://thanoon12k.github.io/app-privacy-policies/agents-sync/';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -35,8 +39,8 @@ Future<void> main() async {
   )..saveFailed = loadFailed;
   SupabaseClient? client;
   final address = Uri.tryParse(_supabaseUrl);
-  final configured = _supabaseUrl.isNotEmpty || _supabaseKey.isNotEmpty;
-  if (address?.scheme == 'https' &&
+  final configured = !_playLocalOnly && (_supabaseUrl.isNotEmpty || _supabaseKey.isNotEmpty);
+  if (!_playLocalOnly && address?.scheme == 'https' &&
       address!.host.isNotEmpty &&
       address.userInfo.isEmpty &&
       !address.hasQuery &&
@@ -115,8 +119,8 @@ class OfficeApp extends StatelessWidget {
         ),
       ),
     ),
-    home: client == null
-        ? _Home(store: store, invalidCloudSetup: invalidCloudSetup)
+    home: client == null || _playLocalOnly
+        ? _Home(store: store, invalidCloudSetup: invalidCloudSetup, localPolicy: _playLocalOnly)
         : _AccountHome(local: store, client: client!),
   );
 }
@@ -127,11 +131,13 @@ class _Home extends StatefulWidget {
     this.sync,
     this.account,
     this.invalidCloudSetup = false,
+    this.localPolicy = false,
   });
   final OfficeStore store;
   final CloudSync? sync;
   final Widget? account;
   final bool invalidCloudSetup;
+  final bool localPolicy;
 
   @override
   State<_Home> createState() => _HomeState();
@@ -148,6 +154,44 @@ class _HomeState extends State<_Home> {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _privacy() async {
+    final local = widget.localPolicy;
+    final link = Uri.parse(local ? _localPolicy : _syncPolicy);
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('سياسة الخصوصية'),
+        content: Text(local
+          ? 'تُعالج المهام والنصوص والنتائج محلياً. لا حساب مستخدم، ولا مزامنة أو إرسال بيانات.'
+          : 'تُعالج النصوص محلياً. عند تسجيل الدخول تُزامن مهام الحساب ونصوصها ونتائجها إلى Supabase.'),
+        actions: [
+          TextButton(
+            onPressed: () async { await launchUrl(link, mode: LaunchMode.externalApplication); },
+            child: const Text('قراءة السياسة كاملة'),
+          ),
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('إغلاق')),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _clearLocalTasks() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('حذف كل المهام المحلية؟'),
+        content: const Text('يحذف هذا الإجراء النصوص والنتائج المحفوظة على هذا الجهاز نهائياً.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('حذف')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await store.clearLocal();
+    if (mounted) _notice(store.saveFailed ? 'تعذر الحذف من التخزين؛ حاول مرة أخرى.' : 'حُذفت المهام المحلية.');
   }
 
   Future<void> _assign([Skill? skill]) async {
@@ -385,6 +429,14 @@ class _HomeState extends State<_Home> {
                             ? 'إعداد المزامنة غير مكتمل. المعاينة تشتغل محلياً.'
                             : 'المزامنة غير مفعّلة بهاي النسخة. المهام تبقى على هذا الجهاز.',
                       ),
+                    if (widget.localPolicy || widget.account != null)
+                      Wrap(children: [
+                        TextButton.icon(onPressed: _privacy,
+                          icon: const Icon(Icons.privacy_tip_outlined), label: const Text('سياسة الخصوصية')),
+                        if (widget.sync == null)
+                          TextButton.icon(onPressed: _clearLocalTasks,
+                            icon: const Icon(Icons.delete_sweep_outlined), label: const Text('حذف المهام المحلية')),
+                      ]),
                     if (store.saveFailed)
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 9),
@@ -1092,6 +1144,25 @@ class _AccountHomeState extends State<_AccountHome>
     super.dispose();
   }
 
+  Future<void> _deleteAccount(String userId) async {
+    final auth = widget.client.auth;
+    if (auth.currentUser?.id != userId) throw StateError('Account changed');
+    final result = await widget.client.functions.invoke(
+      'delete-agent-office-account',
+      body: {'confirm': true},
+    );
+    if (result.status != 200 ||
+        result.data is! Map ||
+        (result.data as Map)['deleted'] != true) {
+      throw StateError('Account deletion was not confirmed');
+    }
+    // Only sign out this device if it still belongs to the deleted account.
+    // The server-side account deletion cascades through this account's data.
+    if (auth.currentUser?.id == userId) {
+      await auth.signOut(scope: SignOutScope.local);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final user = _user;
@@ -1130,6 +1201,7 @@ class _AccountHomeState extends State<_AccountHome>
                   email: user?.email ?? 'حسابك',
                   signOut: () =>
                       widget.client.auth.signOut(scope: SignOutScope.local),
+                  deleteAccount: () => _deleteAccount(user!.id),
                 ),
         ),
       ),
@@ -1152,10 +1224,12 @@ class _SyncPanel extends StatefulWidget {
     required this.sync,
     required this.email,
     required this.signOut,
+    required this.deleteAccount,
   });
   final CloudSync sync;
   final String email;
   final Future<void> Function() signOut;
+  final Future<void> Function() deleteAccount;
 
   @override
   State<_SyncPanel> createState() => _SyncPanelState();
@@ -1164,6 +1238,27 @@ class _SyncPanel extends StatefulWidget {
 class _SyncPanelState extends State<_SyncPanel> {
   bool signingOut = false;
   bool logoutFailed = false;
+  bool deleting = false;
+  bool deleteFailed = false;
+
+  Future<void> _delete() async {
+    if (signingOut || deleting) return;
+    final confirm = await showDialog<bool>(context: context, useRootNavigator: false,
+      builder: (context) => AlertDialog(
+        title: const Text('حذف الحساب نهائياً؟'),
+        content: const Text('يحذف حسابك السحابي وجميع مهامه ونصوصه ونتائجه. المهام المحلية المستقلة لا تتأثر.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('حذف الحساب')),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    setState(() {deleting = true; deleteFailed = false;});
+    try { await widget.deleteAccount(); } on Object {
+      if (mounted) setState(() => deleteFailed = true);
+    } finally { if (mounted) setState(() => deleting = false); }
+  }
 
   Future<void> _logout() async {
     if (signingOut) return;
@@ -1208,7 +1303,7 @@ class _SyncPanelState extends State<_SyncPanel> {
     animation: widget.sync,
     builder: (context, _) {
       final sync = widget.sync;
-      final message = logoutFailed
+      final message = deleteFailed ? 'ما قدرنا نؤكد الحذف. حاول مرة ثانية أو تواصل مع الدعم.' : logoutFailed
           ? 'ما صار تسجيل الخروج. جرّب مرة ثانية.'
           : sync.failed
           ? (sync.hasPending
@@ -1245,15 +1340,18 @@ class _SyncPanelState extends State<_SyncPanel> {
                 spacing: 4,
                 children: [
                   TextButton.icon(
-                    onPressed: sync.busy || signingOut ? null : sync.refresh,
+                    onPressed: sync.busy || signingOut || deleting ? null : sync.refresh,
                     icon: const Icon(Icons.sync_rounded),
                     label: const Text('حدّث الآن'),
                   ),
                   TextButton.icon(
-                    onPressed: signingOut ? null : _logout,
+                    onPressed: signingOut || deleting ? null : _logout,
                     icon: const Icon(Icons.logout_rounded),
                     label: const Text('تسجيل خروج'),
                   ),
+                  TextButton.icon(onPressed: signingOut || deleting ? null : _delete,
+                    icon: const Icon(Icons.delete_forever_outlined), label: const Text('حذف الحساب والبيانات')),
+
                 ],
               ),
             ],
